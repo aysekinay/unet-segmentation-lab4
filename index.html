@@ -1,0 +1,284 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>U-Net Semantic Segmentation – Lab 4</title>
+<script src="https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/ort.min.js"></script>
+<style>
+  :root { --ink:#1d2330; --muted:#5b6475; --line:#e4e7ec; --bg:#f5f6f8; --accent:#2563eb; --warn:#b45309; --bad:#b91c1c; }
+  * { box-sizing: border-box; }
+  body { font-family: system-ui, -apple-system, "Segoe UI", Arial, sans-serif; margin: 0; background: var(--bg); color: var(--ink); }
+  header { background: var(--ink); color: #fff; padding: 20px 32px; }
+  header h1 { margin: 0; font-size: 24px; }
+  header p { margin: 6px 0 0; color: #c9ced8; font-size: 14px; }
+  main { max-width: 1180px; margin: 0 auto; padding: 20px 32px 40px; }
+  .tabs { display: flex; gap: 8px; margin-bottom: 16px; }
+  .tab { border: 1px solid var(--line); background: #fff; padding: 10px 18px; border-radius: 8px; cursor: pointer; font-weight: 600; font-size: 15px; color: var(--muted); }
+  .tab.active { background: var(--accent); color: #fff; border-color: var(--accent); }
+  .card { background: #fff; border: 1px solid var(--line); border-radius: 10px; padding: 18px 20px; margin-bottom: 16px; }
+  h2 { font-size: 18px; margin: 0 0 12px; }
+  h3 { font-size: 15px; margin: 0 0 8px; }
+  .row { display: flex; gap: 28px; flex-wrap: wrap; align-items: flex-end; }
+  .muted { color: var(--muted); font-size: 14px; }
+  .gallery { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 10px; }
+  .gallery img { width: 86px; height: 86px; object-fit: cover; border-radius: 6px; border: 2px solid transparent; cursor: pointer; }
+  .gallery img:hover, .gallery img.sel { border-color: var(--accent); }
+  .panels { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; }
+  .panel canvas { width: 100%; aspect-ratio: 1; border-radius: 6px; background: #eef0f3; image-rendering: auto; }
+  .panel .cap { font-size: 13px; color: var(--muted); margin-top: 4px; text-align: center; }
+  .stats { display: flex; gap: 36px; flex-wrap: wrap; margin-top: 14px; }
+  .stat .v { font-size: 26px; font-weight: 650; }
+  .stat .l { font-size: 12px; color: var(--muted); }
+  .alert { border-radius: 8px; padding: 12px 14px; font-weight: 600; margin-top: 12px; }
+  .alert.warn { background: #fff7ed; color: var(--warn); border: 1px solid #fed7aa; }
+  .alert.bad { background: #fef2f2; color: var(--bad); border: 1px solid #fecaca; }
+  .alert.ok { background: #f0fdf4; color: #15803d; border: 1px solid #bbf7d0; }
+  table { border-collapse: collapse; font-size: 14px; }
+  th, td { text-align: left; padding: 7px 14px 7px 0; border-bottom: 1px solid var(--line); }
+  .figs img { max-width: 100%; border: 1px solid var(--line); border-radius: 6px; margin-top: 8px; }
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+  .hidden { display: none; }
+  code { background: #f1f3f6; padding: 1px 5px; border-radius: 4px; }
+  footer { font-size: 12px; color: var(--muted); max-width: 1180px; margin: 0 auto; padding: 0 32px 28px; }
+  @media (max-width: 860px) { .panels { grid-template-columns: 1fr 1fr; } .grid2 { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>U-Net Semantic Segmentation</h1>
+  <p>Lab 4 · Keras U-Net (encoder – bottleneck – decoder with skip connections) · Ayse Kinay (56469) · runs in your browser with ONNX Runtime Web</p>
+</header>
+
+<main>
+  <div class="tabs">
+    <button class="tab active" data-task="ped">🚶 Pedestrians (Penn-Fudan)</button>
+    <button class="tab" data-task="liver">🩺 Liver ultrasound (Kaggle)</button>
+  </div>
+
+  <div class="card">
+    <h2 id="taskTitle"></h2>
+    <p class="muted" id="taskDesc"></p>
+    <div class="row">
+      <div>
+        <b>Upload an image</b><br>
+        <input type="file" id="file" accept="image/*" disabled>
+      </div>
+      <div>
+        <b>Threshold: <span id="thrVal">0.50</span></b><br>
+        <input type="range" id="thr" min="0.05" max="0.95" step="0.05" value="0.5">
+      </div>
+      <div class="muted" id="status">Loading model…</div>
+    </div>
+    <div style="margin-top:14px"><b>Or click a sample test image</b> <span class="muted">(unseen test images with ground-truth masks)</span></div>
+    <div class="gallery" id="gallery"></div>
+  </div>
+
+  <div class="card hidden" id="resultCard">
+    <h2>Result</h2>
+    <div id="alert"></div>
+    <div class="panels" id="panels">
+      <div class="panel"><canvas id="cvOrig" width="256" height="256"></canvas><div class="cap">Input image (128×128)</div></div>
+      <div class="panel"><canvas id="cvGT" width="256" height="256"></canvas><div class="cap" id="gtCap">Ground-truth mask</div></div>
+      <div class="panel"><canvas id="cvPred" width="256" height="256"></canvas><div class="cap">U-Net predicted mask</div></div>
+      <div class="panel"><canvas id="cvOver" width="256" height="256"></canvas><div class="cap">Overlay (red = predicted region)</div></div>
+    </div>
+    <div class="stats" id="stats"></div>
+  </div>
+
+  <div class="card">
+    <h2>Model performance on the test set</h2>
+    <div class="grid2">
+      <div>
+        <table id="metricsTable"></table>
+        <p class="muted" style="margin-top:12px">
+          <b>IoU</b> = TP / (TP + FP + FN) &nbsp;·&nbsp; <b>Dice</b> = 2TP / (2TP + FP + FN) &nbsp;·&nbsp;
+          <b>Pixel accuracy</b> = (TP + TN) / all pixels.<br>
+          Pixel accuracy can be misleading because most pixels are background, so Dice and IoU are the main metrics.
+        </p>
+      </div>
+      <div class="figs"><h3>Training and validation loss</h3><img id="curveImg" alt="training curves"></div>
+    </div>
+    <div class="figs"><h3>Test samples: original | ground truth | prediction</h3><img id="resultsImg" alt="test results"></div>
+  </div>
+
+  <div class="card">
+    <h2>How U-Net works</h2>
+    <p class="muted"><b>Encoder</b> (Conv–ReLU–Conv–ReLU–MaxPool, filters 32→256) extracts features and halves the resolution at each level.
+    The <b>bottleneck</b> (512 filters) captures high-level context. The <b>decoder</b> uses 2×2 transposed convolutions to double the
+    resolution and <b>concatenates</b> the matching encoder feature maps (<b>skip connections</b>) to recover fine details and boundaries.
+    A final 1×1 convolution with <b>sigmoid</b> gives a foreground probability for every pixel; pixels above the threshold become the mask.
+    Training: 128×128×3 input, Adam (lr 0.001), binary cross-entropy, 70/15/15 split.</p>
+  </div>
+</main>
+<footer>
+  U-Net: Ronneberger, Fischer & Brox (2015) · Penn-Fudan Pedestrian dataset (University of Pennsylvania) · Annotated Ultrasound Liver Images (Kaggle, orvile) · ONNX Runtime Web
+</footer>
+
+<script>
+ort.env.wasm.wasmPaths = "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/";
+const S = 128, NSAMPLES = 6;
+const TASKS = {
+  ped: {
+    title: "Pedestrian segmentation (Penn-Fudan)",
+    desc: "Upload a street photo with people. The model marks every pixel that belongs to a pedestrian.",
+    model: "ped_model.onnx", metrics: "ped_metrics.json", prefix: "ped_", curve: "ped_training_curves.png", results: "ped_results.png",
+    object: "pedestrian", expectGray: false,
+    wrongDomain: "⚠️ This looks like a grayscale / medical image, not a street photo. Please upload a compatible image: a colour street photo with pedestrians.",
+    nothing: "⚠️ No pedestrian detected. This image does not seem to belong to the domain of this model. Please upload a compatible image (street photo with people).",
+  },
+  liver: {
+    title: "Liver ultrasound segmentation (Kaggle)",
+    desc: "Upload a liver ultrasound image. The model marks the liver region (trained on the expert liver annotations).",
+    model: "liver_model.onnx", metrics: "liver_metrics.json", prefix: "liver_", curve: "liver_training_curves.png", results: "liver_results.png",
+    object: "liver region", expectGray: true,
+    wrongDomain: "⚠️ This is a colour photo, not an ultrasound image. Please upload a compatible image: a grayscale liver ultrasound scan.",
+    nothing: "⚠️ No liver region detected. This image does not seem to belong to the domain of this model. Please upload a compatible liver ultrasound image.",
+  },
+};
+const sessions = {}, metrics = {};
+let task = "ped", current = null;   // current = {input, gt, prob, ms, domainOk}
+const $ = id => document.getElementById(id);
+
+async function loadTask(t) {
+  task = t; const T = TASKS[t];
+  document.querySelectorAll(".tab").forEach(b => b.classList.toggle("active", b.dataset.task === t));
+  $("taskTitle").textContent = T.title; $("taskDesc").textContent = T.desc;
+  $("resultCard").classList.add("hidden"); current = null;
+  $("file").disabled = true; $("file").value = "";
+  $("curveImg").src = T.curve; $("resultsImg").src = T.results;
+  // gallery
+  const g = $("gallery"); g.innerHTML = "";
+  for (let i = 1; i <= NSAMPLES; i++) {
+    const im = document.createElement("img");
+    im.src = `${T.prefix}sample_${i}.png`; im.title = `Test sample ${i}`;
+    im.onerror = () => im.remove();
+    im.onclick = () => { selectThumb(im); runSample(i); };
+    g.appendChild(im);
+  }
+  try {
+    if (!metrics[t]) metrics[t] = await (await fetch(T.metrics)).json();
+    showMetrics(metrics[t]);
+    $("thr").value = metrics[t].threshold; $("thrVal").textContent = (+metrics[t].threshold).toFixed(2);
+  } catch (e) { $("metricsTable").innerHTML = "<tr><td>Metrics not available</td></tr>"; }
+  try {
+    $("status").textContent = "⏳ Loading model…";
+    if (!sessions[t]) sessions[t] = await ort.InferenceSession.create(T.model, { executionProviders: ["wasm"] });
+    if (task !== t) return;
+    $("status").textContent = "✅ Model loaded. Upload an image or click a sample.";
+    $("file").disabled = false;
+  } catch (e) { $("status").textContent = "❌ Could not load model: " + e.message; }
+}
+
+function showMetrics(m) {
+  const r = (k, v) => `<tr><th>${k}</th><td>${v}</td></tr>`;
+  $("metricsTable").innerHTML =
+    r("Test images", m.n_test) + r("Dice (mean per image)", m.dice_mean.toFixed(3)) + r("IoU (mean per image)", m.iou_mean.toFixed(3)) +
+    r("Dice (all test pixels)", m.dice_global.toFixed(3)) + r("IoU (all test pixels)", m.iou_global.toFixed(3)) +
+    r("Pixel accuracy", m.pixel_accuracy.toFixed(3)) + r("Threshold (tuned on validation)", (+m.threshold).toFixed(2)) +
+    r("Epochs trained", m.history && m.history.loss ? m.history.loss.length : "-");
+}
+
+function selectThumb(el) { document.querySelectorAll(".gallery img").forEach(x => x.classList.toggle("sel", x === el)); }
+
+function loadImg(src) { return new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = src; }); }
+
+function toPixels(img) {          // resize to 128x128 (bilinear), RGBA bytes
+  const c = document.createElement("canvas"); c.width = S; c.height = S;
+  const x = c.getContext("2d"); x.imageSmoothingQuality = "high"; x.drawImage(img, 0, 0, S, S);
+  return x.getImageData(0, 0, S, S).data;
+}
+
+function grayness(px) {           // mean channel difference: ~0 for grayscale images
+  let d = 0; for (let i = 0; i < px.length; i += 4) d += Math.max(px[i], px[i+1], px[i+2]) - Math.min(px[i], px[i+1], px[i+2]);
+  return d / (px.length / 4);
+}
+
+async function predict(px) {
+  const input = new Float32Array(S * S * 3);
+  for (let i = 0, j = 0; i < px.length; i += 4, j += 3) { input[j] = px[i] / 255; input[j+1] = px[i+1] / 255; input[j+2] = px[i+2] / 255; }
+  const s = sessions[task];
+  const t0 = performance.now();
+  const out = await s.run({ [s.inputNames[0]]: new ort.Tensor("float32", input, [1, S, S, 3]) });
+  return { prob: out[s.outputNames[0]].data, ms: performance.now() - t0 };
+}
+
+async function runSample(i) {
+  const T = TASKS[task];
+  const img = await loadImg(`${T.prefix}sample_${i}.png`), gtImg = await loadImg(`${T.prefix}sample_${i}_mask.png`);
+  const px = toPixels(img), g = toPixels(gtImg);
+  const gt = new Uint8Array(S * S); for (let k = 0; k < S * S; k++) gt[k] = g[k * 4] > 127 ? 1 : 0;
+  $("status").textContent = "⏳ Segmenting…";
+  const { prob, ms } = await predict(px);
+  current = { px, gt, prob, ms, domainOk: true, label: `Test sample ${i}` };
+  render(); $("status").textContent = "✅ Done.";
+}
+
+async function runUpload(file) {
+  const img = await loadImg(URL.createObjectURL(file));
+  selectThumb(null);
+  const px = toPixels(img), T = TASKS[task], gray = grayness(px);
+  const domainOk = T.expectGray ? gray < 8 : gray >= 8;
+  $("status").textContent = "⏳ Segmenting…";
+  const { prob, ms } = await predict(px);
+  current = { px, gt: null, prob, ms, domainOk, label: file.name };
+  render(); $("status").textContent = "✅ Done.";
+}
+
+function drawImage(cv, px) {
+  const c = document.createElement("canvas"); c.width = S; c.height = S;
+  c.getContext("2d").putImageData(new ImageData(new Uint8ClampedArray(px), S, S), 0, 0);
+  const x = cv.getContext("2d"); x.imageSmoothingEnabled = true; x.clearRect(0, 0, cv.width, cv.height); x.drawImage(c, 0, 0, cv.width, cv.height);
+}
+function maskPixels(m) { const p = new Uint8ClampedArray(S * S * 4); for (let k = 0; k < S * S; k++) { const v = m[k] ? 255 : 0; p.set([v, v, v, 255], k * 4); } return p; }
+function overlayPixels(px, m) {
+  const p = new Uint8ClampedArray(px);
+  for (let k = 0; k < S * S; k++) if (m[k]) { p[k*4] = 0.5*p[k*4] + 127; p[k*4+1] *= 0.5; p[k*4+2] *= 0.5; }
+  return p;
+}
+
+function render() {
+  if (!current) return;
+  const T = TASKS[task], thr = parseFloat($("thr").value);
+  const pred = new Uint8Array(S * S); let fg = 0;
+  for (let k = 0; k < S * S; k++) { pred[k] = current.prob[k] >= thr ? 1 : 0; fg += pred[k]; }
+  const fgPct = 100 * fg / (S * S);
+  $("resultCard").classList.remove("hidden");
+
+  // Out-of-domain handling: reject the image with a message
+  let alert = "";
+  const reject = !current.domainOk || fgPct < 0.5;
+  if (!current.domainOk) alert = `<div class="alert bad">${T.wrongDomain}</div>`;
+  else if (fgPct < 0.5) alert = `<div class="alert warn">${T.nothing}</div>`;
+  else alert = `<div class="alert ok">✅ ${T.object[0].toUpperCase() + T.object.slice(1)} found: ${fgPct.toFixed(1)}% of the image.</div>`;
+  $("alert").innerHTML = alert;
+
+  drawImage($("cvOrig"), current.px);
+  const gtCv = $("cvGT");
+  if (current.gt) { drawImage(gtCv, maskPixels(current.gt)); $("gtCap").textContent = "Ground-truth mask"; }
+  else { const x = gtCv.getContext("2d"); x.fillStyle = "#eef0f3"; x.fillRect(0, 0, 256, 256); $("gtCap").textContent = "Ground truth: not available for uploads"; }
+  if (reject && !current.gt) {
+    [$("cvPred"), $("cvOver")].forEach(cv => { const x = cv.getContext("2d"); x.fillStyle = "#eef0f3"; x.fillRect(0, 0, 256, 256); });
+  } else {
+    drawImage($("cvPred"), maskPixels(pred)); drawImage($("cvOver"), overlayPixels(current.px, pred));
+  }
+
+  // Statistics (Dice / IoU / pixel accuracy only when a ground-truth mask exists)
+  const st = (v, l) => `<div class="stat"><div class="v">${v}</div><div class="l">${l}</div></div>`;
+  let html = st(`${fgPct.toFixed(1)}%`, `Predicted ${T.object} pixels`) + st(`${Math.round(current.ms)} ms`, "Inference time");
+  if (current.gt) {
+    let tp = 0, fp = 0, fn = 0, tn = 0;
+    for (let k = 0; k < S * S; k++) { const g = current.gt[k], p = pred[k]; if (g && p) tp++; else if (!g && p) fp++; else if (g && !p) fn++; else tn++; }
+    const dice = (2 * tp) / (2 * tp + fp + fn || 1), iou = tp / (tp + fp + fn || 1), acc = (tp + tn) / (S * S);
+    html += st(dice.toFixed(3), "Dice") + st(iou.toFixed(3), "IoU") + st(acc.toFixed(3), "Pixel accuracy") + st(`${tp} / ${fp} / ${fn}`, "TP / FP / FN pixels");
+  }
+  $("stats").innerHTML = html;
+}
+
+document.querySelectorAll(".tab").forEach(b => b.onclick = () => loadTask(b.dataset.task));
+$("file").onchange = e => { if (e.target.files[0]) runUpload(e.target.files[0]); };
+$("thr").oninput = e => { $("thrVal").textContent = (+e.target.value).toFixed(2); render(); };
+loadTask("ped");
+</script>
+</body>
+</html>
